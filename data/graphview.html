@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html>
+<meta charset="utf-8">
+<style>
+.link {
+  fill: none;
+  stroke: #666;
+}
+
+.source {
+  stroke: #333;
+  stroke-width: .5px;
+}
+
+.target {
+    stroke: #333;
+    stroke-width: .5px;
+}
+
+circle {
+  fill: #ccc;
+  stroke: #333;
+  stroke-width: 1.5px;
+}
+
+text {
+  font: 9px sans-serif;
+  pointer-events: none;
+  text-shadow: 0 1px 0 #fff, 1px 0 0 #fff, 0 -1px 0 #fff, -1px 0 0 #fff;
+}
+.bg{
+  background-color: #999999;
+}
+</style>
+
+<script>
+  var institution = "{{selected}}"; 
+</script>
+
+<body>
+<script src="https://d3js.org/d3.v4.min.js"></script>
+<h2 align="center">Publication Graph</h2>
+<p>The Graph may take a moment to be render because th amount of vertex</p>
+<form method="POST">
+<p>Filters</p>
+<ul>
+<li>Institution: 
+<select name="institution">
+ <option value="1" "selected">UNB</option>
+ <option value="2">UFRN</option>
+ <option value="3">USP</option>
+
+</select>
+
+</ul>
+<p><input type="submit" value="Go" /></p>
+</form>
+<script type="text/javascript" src="graphview.js">
+
+
+</script>
+
+</body>
+</html>

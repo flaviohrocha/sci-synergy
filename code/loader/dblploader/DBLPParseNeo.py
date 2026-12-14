@@ -1,5 +1,5 @@
 """Script to import data from dblp xml to neo4j graph database"""
-from xml.sax import make_parser
+from xml.sax import make_parser, handler
 import gzip
 import time
 import datetime
@@ -15,7 +15,8 @@ from dblpcontent import DBLPContentHandler
 from functools import lru_cache
 # nltk está gerando um erro pois não está encontrando os drives D e E
 from nltk import distance
-from py2neo import Graph, Node, Relationship
+from py2neo import Graph, Node, Relationship, remote
+import requests
 
 if sys.version_info.major < 3:
     print("Please, use Python 3")
@@ -26,111 +27,107 @@ with open("configloader.json") as configFile:
     CONFIG = json.load(configFile)
 
 FORMAT = '%(asctime)-15s %(threadName)s:  %(message)s'
-logging.basicConfig(format=FORMAT, level=logging.INFO)
+logging.basicConfig(format=FORMAT, level=logging.INFO, filename="DBLPImport.log")
 logger = logging.getLogger(__name__)
-logHandler = RotatingFileHandler("DBLPImport.log", 'a', maxBytes=5000000, backupCount=10)
-logger.addHandler(logHandler)
+#logHandler = RotatingFileHandler("DBLPImport.log", 'a', maxBytes=5000000, backupCount=10)
+#logger.addHandler(logHandler)
+#logger.setLevel('INFO')
 
-URL = CONFIG['dblp.filename']
-graph = Graph(CONFIG['neo4j.url'],
-              username=CONFIG['neo4j.username'],
-              password=CONFIG['neo4j.password'],
+URL = CONFIG['dblp']['gzfile']
+
+graph = Graph(host=CONFIG['neo4j']['host'],
+              user=CONFIG['neo4j']['username'],
+              password=CONFIG['neo4j']['password'],
               bolt=True
              )
 
-rootRepo = CONFIG["repo.root"]
+cql_available = True
 
-# Create repository of cypher files
-if not os.path.exists(rootRepo):
-    logger.info("Creating repo dir " + rootRepo)
-    os.mkdir(rootRepo)
-else:
-    if os.listdir(rootRepo) is not None:
-        logger.info("Removing old files")
-        shutil.rmtree(rootRepo)
-        logger.info("Recreating repo dir: " + rootRepo)
+rootRepo = CONFIG['repo']['root']
+
+if not cql_available:
+    # Create repository of cypher files
+    if not os.path.exists(rootRepo):
+        logger.info("Creating repo dir " + rootRepo)
         os.mkdir(rootRepo)
-
+    else:
+        if os.listdir(rootRepo) is not None:
+            logger.info("Removing old files")
+            shutil.rmtree(rootRepo)
+            logger.info("Recreating repo dir: " + rootRepo)
+            os.mkdir(rootRepo)
 
 #================================================================
-def loadAuthor():
-    """Insert an author into graph"""
-    seqAuthor = -1
-    p = {
-        'name':'Vanessa Tavares Nunes',
-        'lattesurl':'http://lattes.cnpq.br/2043415661294559'
-        }
-
-    lastAuthorid = graph.run('''MATCH (a:Author)
-    WHERE a.authorid is not null 
-    RETURN a.authorid as authorid 
-    ORDER BY authorid DESC limit 1'''
-                            )
-
-    if lastAuthorid:
-        seqAuthor = lastAuthorid[0][0] + 1
-
-    author = Node("Author",
-                  name=p['name'],
-                  lattesurl=p['lattesurl']
-                 )
-    author['authorid'] = seqAuthor
-
-    graph.create(author)
-    return [author]
+def downloadDBLPdump():
+    # Skip if xml file already exists
+    if os.path.exists(URL):
+        logger.info("Xml database already exists, skipping download")
+        return
+        
+    for file in [CONFIG['dblp']['dtdfile'], CONFIG['dblp']['gzfile']]:
+        logger.info("Starting download of " + CONFIG['dblp']['url'] + file)
+        
+        response = requests.get(CONFIG['dblp']['url'] + file)
+        
+        if response.status_code != requests.codes.ok:
+            raise IOError("Server response: " + str(response.status_code))
+        with open(file, "wb", buffering=0) as data:
+            for chunk in response.iter_content(chunk_size=128):
+                data.write(chunk)
+        
+        logger.info("Download of " + file + " finished")
 
 #================================================================
 def loadAuthorFilter():
     """
     @return A list of author names
     """
-    profList = list()
-    seqAuthor = 1
+    if cql_available:
+        with open("seeds.cql", 'r', encoding='latin-1') as seed:
+            while True:
+                line = seed.readline()
+                if line is None or len(line) == 0:
+                    break
+                graph.run(line)
+                line = ''
+    else:        
+        profList = list()
+        
+        filterFiles = ['docentes-unb.json',
+                       'docentes-ufmg.json',
+                       'docentes-ufrn.json',
+                       'docentes-usp.json',
+                       'docentes-ufam.json']        
+        
+        for j in filterFiles:
+            print("Loading filter %s" % j)
+            instName = j.split('.')[0].split('-')[1]
 
-    filterFiles = ['docentes-unb.json',
-                   'docentes-ufmg.json',
-                   'docentes-ufrn.json',
-                   'docentes-usp.json',
-                   'docentes-ufam.json']
-
-    lastAuthorid = graph.run('''MATCH (a:Author)
-                             WHERE a.authorid is not null
-                             RETURN a.authorid as authorid ORDER BY authorid DESC limit 1'''
-                            )
-
-    if lastAuthorid.current() is not None:
-        seqAuthor = lastAuthorid.current() + 1
-
-    for j in filterFiles:
-        print("Loading filter %s" % j)
-        instName = j.split('.')[0].split('-')[1]
-
-        institution = graph.find_one("Institution", property_key='name',
-                                     property_value=instName)
-        if institution is None:
-            institution = Node("Institution", name=instName)
-            for p in json.load(open(j, 'r', encoding='latin-1')):
-                if p is not None:
-                    author = Node("Author", name=p['name'],
-                                  lattesurl=p['lattesurl'])
-                    author['authorid'] = seqAuthor
-
-                    graph.create(author)
-                    graph.create(Relationship(author, "ASSOCIATED TO", institution))
-                    #del author
-                    profList.append(author)
-                    seqAuthor += 1
-        else:
-            print("\tFilter load SKIPPED")
-            for rel in institution.match(rel_type='ASSOCIATED TO'):
-                profList.append(rel.start_node())
-        del institution
-    
-    return profList
+            institution = graph.find_one("Institution", property_key='name',
+                                         property_value=instName)
+            if institution is None:
+                institution = Node("Institution", name=instName)
+                for p in json.load(open(j, 'r', encoding='latin-1')):
+                    if p is not None:
+                        author = Node("Author", name=p['name'],
+                                      lattesurl=p['lattesurl'])
+                        
+                        graph.create(author)
+                        graph.create(Relationship(author, "ASSOCIATED TO", institution))
+                        #del author
+                        profList.append(author)
+                        
+            else:
+                print("\tFilter load SKIPPED")
+                for rel in institution.match(rel_type='ASSOCIATED TO'):
+                    profList.append(rel.start_node())
+            del institution
+        
+        return profList
 
 def removeAccents(data):
     """Remove accents from input string"""
-    translationTable = str.maketrans("çäáâãèéêíóôõöúñ", "caaaaeeeiooooun", ": '`{}[])(@?!_-/")
+    translationTable = str.maketrans("çäáâãèéêíóôõöúñ", "caaaaeeeiooooun", ":'`{}[])(@?!_-/")
     return data.lower().translate(translationTable)
 
 @lru_cache(maxsize=1024)
@@ -143,11 +140,10 @@ def compareNames(a, b):
         return True
 
     dist = distance.edit_distance(a, b)
-
-    #if a.find('.') > 0 or b.find('.') > 0:
+        
     if dist <= dist_threshold:
-        a_list = a.split()
-        b_list = b.split()
+        a_list = a.strip().split()
+        b_list = b.strip().split()
         if not a_list or not b_list:
             return False
         if a_list[0] == b_list[0] and a_list[-1] == b_list[-1]:
@@ -166,14 +162,14 @@ def createCypherFiles(queue):
 
         title = pubAttrs.get("title")
         pubKey = uuid.uuid4().__str__()
-        logger.info("New publication title: %s" % title.encode('utf-8', errors='ignore'))
+        logger.info("New publication title: %s" % title.encode('latin-1', errors='ignore'))        
         query = ''
 
         for aName in pubAttrs["author"]:
             query += "MATCH (a:Author {name: '%s})' \n" % aName
             query += "MATCH (p:Publication {title: '%s'}) \n" % title
             query += "MERGE (a)-[r:AUTHORING]->(p)\n"
-        with open(os.path.join(rootRepo, pubKey)+'.cypher', 'w', encoding='utf-8') as output:
+        with open(os.path.join(rootRepo, pubKey)+'.cypher', 'w', encoding='latin-1') as output:
             output.write(query)
 
 
@@ -181,9 +177,7 @@ def insertIntoGraph(queue):
     """Insert queue content into graph"""
     seqAuthor = 1
     
-    #authorFilter = loadAuthor()
-    #authorFilter = loadAuthorFilter()
-    authorFilter = [node.name for node in graph.find("Author")]
+    authorFilter = [node['name'] for node in graph.find("Author")]
     
     while True:
         pubAttrs = queue.get()
@@ -194,7 +188,7 @@ def insertIntoGraph(queue):
             continue
         for author in pubAttrs.get('author'):
             author = author.strip()
-            if [x for x in authorFilter if compareNames(removeAccents(x['name']), removeAccents(author))]:
+            if [x for x in authorFilter if compareNames(removeAccents(x), removeAccents(author))]:
                 include = True
         
         if not include:
@@ -237,6 +231,7 @@ def main(source):
 
     start_time = time.time()
     queue = Queue()
+    downloadDBLPdump()
 
     process_list = list()
     
@@ -248,16 +243,15 @@ def main(source):
         process.start()
 
     source = gzip.open(source, mode='rt', encoding='latin-1')
-    parser = make_parser()
+    parser = make_parser()    
     parser.setContentHandler(DBLPContentHandler(queue))
     parser.parse(source)
 
     queue.join_thread()
 
-    #TODO: Make a test, with this instructions all processes never end.
-    #for process in process_list:
-    #    process.join()
-    #    logging.info("Consumer terminated")
+    for process in process_list:
+        process.join()
+        logging.info("Consumer terminated")
 
     elapsed_time = time.time() - start_time
     print("Execution time ", datetime.timedelta(seconds=elapsed_time))
